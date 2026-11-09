@@ -176,7 +176,13 @@ if (process.argv.includes('--reason-dbl')) {
     }
     const vis = () => [...document.querySelectorAll('[data-component="reasoning-part"] [data-slot="collapsible-trigger"]')]
       .find(b => { const r = b.getBoundingClientRect(); return r.top > 140 && r.bottom < 680 && r.width > 40; });
-    const b = vis();
+    let b = vis();
+    if (!b) {
+      // 页面滚到会话中段时思考块可能整段在视口外，先滚一个进视口再判定
+      const all = [...document.querySelectorAll('[data-component="reasoning-part"] [data-slot="collapsible-trigger"]')];
+      const t = all[all.length - 1];
+      if (t) { t.scrollIntoView({ block: 'center' }); await sleep(700); b = vis(); }
+    }
     if (!b) return { error: 'no-visible-trigger', parts: parts() };
     const fire = (type, detail) => b.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail }));
     const before = b.getAttribute('aria-expanded');

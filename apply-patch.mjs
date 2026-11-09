@@ -156,6 +156,12 @@ function rebuildAsar(a, targetPath, newContent) {
 const D_ANCHOR = 'e.onArchiveSession(e.record.session)';   // 定位目标 chunk 用（同时也是 D6 的锚点）
 // 官方图标集里没有 trash/delete，内联一个 SVG 垃圾桶
 const D_TRASH_ICON = 'ZZ_TRASH_ICON=()=>{var s=document.createElementNS(`http://www.w3.org/2000/svg`,`svg`);return s.setAttribute(`viewBox`,`0 0 16 16`),s.setAttribute(`width`,`16`),s.setAttribute(`height`,`16`),s.setAttribute(`fill`,`currentColor`),s.innerHTML=`<path d="M6.4 1.8h3.2l.4 1H13v1.3H3V2.8h3l.4-1ZM3.4 5.4h9.2l-.7 8.1a1.4 1.4 0 0 1-1.4 1.3H5.5a1.4 1.4 0 0 1-1.4-1.3l-.7-8.1Zm3 1.4v5.9h1.2V6.8H6.4Zm2.9 0v5.9h1.2V6.8H9.3Z"/>`,s}';
+// Shift+点击「直接删」：2.2.6 起官方删除确认框是独立组件，作用域里没有可复用的内部删除函数，
+// 所以改成「照常弹官方确认框 → 注入脚本立刻点掉 danger 按钮」。删除逻辑仍是官方的（动画/缓存/提示都在）。
+// 只点 dialog-content 里最后一层、第一个 danger 按钮；找不到就什么都不做（退回手动确认，不会误点）。
+const D_AUTOCONFIRM_JS = 'globalThis.__ocAutoConfirm$=(function(){var n=0,f=function(){try{var a=document.querySelectorAll(`[data-slot="dialog-content"]`);'
+  + 'if(!a.length)return n<10&&setTimeout(f,40);var d=a[a.length-1],b=d.querySelector(`[data-component="button-v2"][data-variant="danger"]`);'
+  + 'if(b&&!b.disabled){b.click();return}n<10&&setTimeout(f,40)}catch(e){}};return function(){n=0;f()}})();';
 // 官方的删除强制过一次确认框（showDelete → r.show(确认框)）。为了「一次删很多」方便，加两个口子：
 //   1) 行按钮按住 Shift 点击 → 置 __ocSkipConfirm 后调 showDelete，showDelete 见到标志就直接走内部删除函数 v()
 //   2) 多选模式：注入一个悬浮工具条，选中多行后一次批量删（内部同样借 __ocSkipConfirm 跳过逐个确认）
@@ -250,12 +256,15 @@ const T_FEAT_JS = fs.readFileSync(path.join(HERE, 'inject', 'feature-panel.js'),
 // 用函数而不是常量：--skip 可能在版本检测后由「官方日志冲突提示」交互补上，所以要延迟到真正用的时候再拼。
 // D1 锚点落在 `var` 逗号声明列表的尾巴上：`,<a>=!1,<b>=500,<c>=250,<d>=200,<e>=[56,38,66,46,30,52];`
 // 压缩后的变量名每版都变（2.2.2 是 WKt/GKt/…，2.2.3 是 _qt/vqt/…），所以按形状匹配、原样改回去。
-const D1_VARS_RE = /,([A-Za-z0-9_$]+)=!1,([A-Za-z0-9_$]+)=500,([A-Za-z0-9_$]+)=250,([A-Za-z0-9_$]+)=200,([A-Za-z0-9_$]+)=\[56,38,66,46,30,52\];/;
+// 2.2.6（main-PFC26dD0.js）：同一段声明的尾巴被拆成
+// `,srn=!1,crn=Object.freeze({type:`pointer.down`}),lrn=Object.freeze({type:`touch.up`}),urn=Object.freeze({type:`touch.cancel`}),drn=[56,38,66,46,30,52];`
+// （500/250/200 三个媒体断点常量搬走了，只剩行按钮开关 + 三个事件对象 + 断点数组）。两种形状都认。
+const D1_VARS_RE = /,([A-Za-z0-9_$]+)=!1,(?:(?:[A-Za-z0-9_$]+)=500,(?:[A-Za-z0-9_$]+)=250,(?:[A-Za-z0-9_$]+)=200,(?:[A-Za-z0-9_$]+)=\[56,38,66,46,30,52\]|(?:[A-Za-z0-9_$]+)=Object\.freeze\(\{type:`pointer\.down`\}\),(?:[A-Za-z0-9_$]+)=Object\.freeze\(\{type:`touch\.up`\}\),(?:[A-Za-z0-9_$]+)=Object\.freeze\(\{type:`touch\.cancel`\}\),(?:[A-Za-z0-9_$]+)=\[56,38,66,46,30,52\]);/;
 
 function buildD1Repl(anchor) {
   const m = D1_VARS_RE.exec(anchor);
   if (!m) throw new Error('D1 锚点格式不认识：' + anchor);
-  const [, a, b, c, d, e] = m;
+  const a = m[1];
   // 锚点落在 var 逗号声明列表里，所以第一个注入片段必须是 `name=expr` 形式（ZZ_TRASH_ICON 就是），
   // 其余 IIFE 必须在 `;` 之后当独立语句，否则会变成 `,(function(){...})()` 直接语法错误。
   const stmts = [];
@@ -274,6 +283,7 @@ function buildD1Repl(anchor) {
   if (!skip('feature-panel')) stmts.push(T_FEAT_JS);
   if (!skip('settings-page')) stmts.push(T_SETTINGS_JS);
   if (!skip('home-delete')) stmts.push(D_MULTI_JS);
+  if (!skip('home-delete')) stmts.push(D_AUTOCONFIRM_JS);
   if (!skip('time-stats')) stmts.push(T_TIME_JS);
   if (!skip('file-reveal')) stmts.push(T_FILE_JS);
   if (!skip('work-fold')) stmts.push(T_WORK_JS);
@@ -283,9 +293,10 @@ function buildD1Repl(anchor) {
   if (!skip('pane-tabs')) stmts.push(T_PANETABS_JS);
   if (!skip('session-pin')) stmts.push(T_PIN_JS);
   if (!skip('click-fix')) stmts.push(T_CLICKFIX_JS);
-  return ',' + a + '=' + (skip('home-delete') ? '!1' : '!0') + ',' + b + '=500,' + c + '=250,' + d + '=200,' + e + '=[56,38,66,46,30,52]'
-    + (skip('home-delete') ? '' : ',' + D_TRASH_ICON)
-    + ';'
+  // 声明体原样保留（两种形状都适用），只把行按钮开关从 !1 改成 !0
+  let head = anchor.replace(',' + a + '=!1,', ',' + a + '=' + (skip('home-delete') ? '!1' : '!0') + ',');
+  if (!skip('home-delete')) head = head.replace(/;$/, ',' + D_TRASH_ICON + ';');
+  return head
     // 开关条只显示「这次真的注入了」的功能，否则会出现按下没反应的死开关
     + "globalThis.__ocFeatAvail$=['" + avail.join("','") + "'];"
     + (stmts.length ? stmts.join(';') + ';' : '');
@@ -342,23 +353,23 @@ const MAIN_REVEAL_JS = ';import("electron").then(function(m){try{m.ipcMain.handl
 // 老板截图和日常用的是 b。b 的 props 只有 {archived,onArchive,onUnarchive,onDelete}，拿不到 session.id，
 // 所以置顶项靠 session-pin.js 里 contextmenu 捕获的「当前右键行的标题」来定位会话。
 // 菜单组件命名空间每版都会被重新压缩：2.2.2 是 U$、2.2.3 是 W$，所以锚点统一在运行时按 NS 拼。
-const CTX_NS_RE = /M\(([A-Za-z0-9_$]+)\.Item,\{get onSelect\(\)\{return e\.onArchive\}/;
-function ctxAnchors(NS) {
-  const d8 = 'M(' + NS + '.Item,{onSelect:()=>e.onDeleteSession(e.server,e.record.session),get children(){return[Zt(()=>e.language.t(`common.delete`)),`…`]}})';
-  const ctx = 'M(' + NS + '.Item,{get onSelect(){return e.onArchive},get children(){return t.t(`common.archive`)}})';
-  const item = 'M(' + NS + '.Item,{get onSelect(){return globalThis.__ocPinToggle$&&globalThis.__ocPinToggle$()},get children(){return globalThis.__ocPinLabel$?globalThis.__ocPinLabel$():`置顶`}}),';
-  // Side tabs / Top tabs 的标签右键菜单（另一套 ContextMenu，在标题栏/tab 组件里）：
-  //   M(K$.Item,{get disabled(){return!e.session},onSelect:()=>r(`rename`,!0),get children(){return t.t(`common.rename`)}})
-  // 这里 props 里有 e.session，能直接拿到 id，比首页那套只能靠标题匹配更准。
-  const tabRename = 'M(' + NS + '.Item,{get disabled(){return!e.session},onSelect:()=>r(`rename`,!0),get children(){return t.t(`common.rename`)}})';
-  const tabPin = 'M(' + NS + '.Item,{get disabled(){return!e.session},get onSelect(){return()=>{try{globalThis.__ocPinToggle$&&globalThis.__ocPinToggle$(null,e.session)}catch(_e){}}},get children(){return globalThis.__ocPinLabel$?globalThis.__ocPinLabel$(e.session):`置顶`}}),';
+// 2.2.6：挂载函数也从 M 变成 I（`I(d$.Item,…)`），所以连挂载名一起按形状探测；文案渲染函数同理（Zt→Gt）。
+const CTX_NS_RE = /([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\.Item,\{get onSelect\(\)\{return e\.onArchive\},get children\(\)\{return t\.t\(`common\.archive`\)\}\}/;
+const CTX_TXT_RE = /onSelect:\(\)=>e\.onDeleteSession\(e\.server,e\.record\.session\),get children\(\)\{return\[([A-Za-z0-9_$]+)\(/;
+function ctxAnchors(NS, M, T) {
+  const d8 = M + '(' + NS + '.Item,{onSelect:()=>e.onDeleteSession(e.server,e.record.session),get children(){return[' + T + '(()=>e.language.t(`common.delete`)),`…`]}})';
+  const ctx = M + '(' + NS + '.Item,{get onSelect(){return e.onArchive},get children(){return t.t(`common.archive`)}})';
+  const item = M + '(' + NS + '.Item,{get onSelect(){return globalThis.__ocPinToggle$&&globalThis.__ocPinToggle$()},get children(){return globalThis.__ocPinLabel$?globalThis.__ocPinLabel$():`置顶`}}),';
+  // Side tabs / Top tabs 的标签右键菜单（另一套 ContextMenu，在标题栏/tab 组件里）。
+  // 2.2.6：`onSelect:()=>r(`rename`,!0)` 变成 `onSelect:()=>se(`menu`)`，改成只匹配「disabled 判据 + 文案」这一段。
+  const tabPin = M + '(' + NS + '.Item,{get disabled(){return!e.session},get onSelect(){return()=>{try{globalThis.__ocPinToggle$&&globalThis.__ocPinToggle$(null,e.session)}catch(_e){}}},get children(){return globalThis.__ocPinLabel$?globalThis.__ocPinLabel$(e.session):`置顶`}}),';
   return {
     d8,
-    d8repl: d8 + ',M(' + NS + '.Item,{onSelect:()=>globalThis.__ocMultiEnter$(e.server,e.record.session),get children(){return[Zt(()=>"多选删除"),`…`]}})',
+    d8repl: d8 + ',' + M + '(' + NS + '.Item,{onSelect:()=>globalThis.__ocMultiEnter$(e.server,e.record.session),get children(){return[' + T + '(()=>"多选删除"),`…`]}})',
     p1find: 'get fallback(){return ' + ctx + '}',
     p1repl: 'get fallback(){return[' + item + ctx + ']}',
-    p2find: tabRename,
-    p2repl: tabPin + tabRename,
+    p2find: new RegExp('([A-Za-z0-9_$]+)\\(([A-Za-z0-9_$]+)\\.Item,\\{get disabled\\(\\)\\{return!e\\.session\\},onSelect:\\(\\)=>[^,]{1,40},get children\\(\\)\\{return t\\.t\\(`common\\.rename`\\)\\}\\}\\)'),
+    p2repl: (m) => tabPin + m[0],
   };
 }
 // 坑：这一项在 `get fallback(){return <单个表达式>}` 里，直接拼两段会被逗号运算符吃掉前一段，
@@ -375,7 +386,13 @@ function buildDRules(A) {
   }],
   ['home-delete', 'D5 无障碍标签 归档→删除', 'get"aria-label"(){return e.language.t(`common.archive`)}', 'get"aria-label"(){return globalThis.__ocFeatOn$&&!globalThis.__ocFeatOn$(`home-delete`)?e.language.t(`common.archive`):e.language.t(`common.delete`)}'],
   ['home-delete', 'D6 点击动作 归档→删除 + Shift 免确认', D_ANCHOR, '(function(){if(globalThis.__ocFeatOn$&&!globalThis.__ocFeatOn$(`home-delete`))return e.onArchiveSession(e.record.session);var _p=globalThis.__ocSkipConfirm;globalThis.__ocSkipConfirm=!!t.shiftKey;try{e.onDeleteSession(e.server,e.record.session)}finally{globalThis.__ocSkipConfirm=_p}})()'],
-  ['home-delete', 'D7 showDelete 支持跳过确认框（走内部删除函数 v）', 'showDelete:(e,t)=>r.show(()=>M(y,{server:e,session:t}))', 'showDelete:(e,t)=>globalThis.__ocSkipConfirm?v(e,t):r.show(()=>M(y,{server:e,session:t}))'],
+  // 2.2.6 起删除确认框换成了「状态机 + 独立对话框组件」，作用域里已经没有旧的内部删除函数 `v`，
+  // 而且挂载函数/组件字母每版都变（2.2.5 `M(y,…)` → 2.2.6 `I(O,…)`）。改成形状匹配 +
+  // 「弹出官方确认框后由注入脚本自动点 danger 按钮」：删除本身仍走官方逻辑，跨版本最稳。
+  ['home-delete', 'D7 showDelete 支持跳过确认框（自动点确认）',
+    /showDelete:\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>([A-Za-z0-9_$]+)\.show\(\(\)=>([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),\{server:([A-Za-z0-9_$]+),session:([A-Za-z0-9_$]+)\}\)\)/,
+    (m) => 'showDelete:(' + m[1] + ',' + m[2] + ')=>{' + m[3] + '.show(()=>' + m[4] + '(' + m[5] + ',{server:' + m[6] + ',session:' + m[7] + '}));'
+      + 'globalThis.__ocSkipConfirm&&(globalThis.__ocSkipConfirm=!1,globalThis.__ocAutoConfirm$&&globalThis.__ocAutoConfirm$())}'],
   ['session-pin', 'P1 首页会话右键菜单加「置顶 / 取消置顶」', A.p1find, A.p1repl],
   ['session-pin', 'P2 标签右键菜单（Side tabs/Top tabs）加「置顶 / 取消置顶」', A.p2find, A.p2repl],
   ['home-delete', 'D8 会话右键菜单加「多选删除」入口', A.d8, A.d8repl],
@@ -499,14 +516,19 @@ const jobs = [];
 
 // ---- 补丁 2：首页会话行「删除」按钮 ----
 let del = Buffer.from(readEntry(srcParsed, delPath));
-const ctxNs = (CTX_NS_RE.exec(del.toString('utf8')) || [])[1] || 'U$';
-for (const [key, label, find, repl] of buildDRules(ctxAnchors(ctxNs))) {
+const ctxSrc = del.toString('utf8');
+const ctxM = (CTX_NS_RE.exec(ctxSrc) || [])[1] || 'M';
+const ctxNs = (CTX_NS_RE.exec(ctxSrc) || [])[2] || 'U$';
+const ctxTxt = (CTX_TXT_RE.exec(ctxSrc) || [])[1] || 'Zt';
+console.log('  菜单锚点：挂载=' + ctxM + ' 命名空间=' + ctxNs + ' 文案=' + ctxTxt);
+for (const [key, label, find, repl] of buildDRules(ctxAnchors(ctxNs, ctxM, ctxTxt))) {
   if (key && skip(key)) { console.log(`  ${label}: 跳过（--skip=${key}）`); continue; }
   if (find === null) {
     // D1：锚点整段由形状匹配得到，repl 用同样的变量名重建
-    const m = D1_VARS_RE.exec(del.toString('utf8'));
-    if (!m) throw new Error(label + '：锚点没找到（新版本代码结构可能变了）');
-    del = replaceOnce(del, m[0], buildD1Repl(m[0]), label);
+    const all = [...del.toString('utf8').matchAll(new RegExp(D1_VARS_RE.source, 'g'))];
+    if (!all.length) throw new Error(label + '：锚点没找到（新版本代码结构可能变了）');
+    if (all.length > 1) throw new Error(label + '：锚点命中了 ' + all.length + ' 处，无法确定改哪一个');
+    del = replaceOnce(del, all[0][0], buildD1Repl(all[0][0]), label);
     continue;
   }
   del = replaceOnce(del, find, repl, label);
@@ -521,7 +543,8 @@ for (const [key, label, find, repl] of buildDRules(ctxAnchors(ctxNs))) {
     // 归档动作在「删除按钮」开关关掉时是故意留着当退路的，自检先把自己的 guard 剔掉再看残留
     const noGuard = txt.split('if(globalThis.__ocFeatOn$&&!globalThis.__ocFeatOn$(`home-delete`))return e.onArchiveSession(e.record.session);').join('');
     if (noGuard.includes('e.onArchiveSession(') || noGuard.includes('`home-session-archive`')) throw new Error('补丁自检失败：还残留归档动作');
-    if (!txt.includes('showDelete:(e,t)=>globalThis.__ocSkipConfirm?v(e,t):')) throw new Error('补丁自检失败：showDelete 没有接上跳过确认框的分支');
+    if (!txt.includes('showDelete:(e,t)=>{') && !/showDelete:\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+\)=>\{[A-Za-z0-9_$]+\.show\(/.test(txt)) throw new Error('补丁自检失败：showDelete 没有接上跳过确认框的分支');
+    if (!txt.includes('__ocAutoConfirm$')) throw new Error('补丁自检失败：自动确认脚本没注入');
     if (!txt.includes('globalThis.__ocMultiEnter$')) throw new Error('补丁自检失败：多选删除入口没注入');
     if (!txt.includes('__ocRegRow$')) throw new Error('补丁自检失败：会话行→会话映射注册缺失');
     if (!txt.includes('data-oc-multi')) throw new Error('补丁自检失败：多选工具条没注入');

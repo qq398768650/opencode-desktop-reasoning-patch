@@ -324,6 +324,8 @@ opencode 升级后 minified 代码会变，脚本会报「锚点没找到」。�
 | 2.1.4 | `/out/renderer/assets/route-BCLDih8W.js`（380688 → 383940 B） | `/out/renderer/assets/main-BCYk92jp.js`（官方 1314097 → 1356046 B，含时间 + 实时速度 + 文件定位）；preload 838 → 893 B；main 819139 → 819802 B | 178068364 → 178114283 |
 | 2.2.1 | —（思考折叠补丁已移除） | `/out/renderer/assets/main-DwDHTs01.js`（官方 2447622 → 2518364 B，含时间 + 实时速度 + 文件定位 + 工作中展开/收起）；preload 832 → 887 B；main 55623 → 56796 B | 233357959 → 233429929 |
 | 2.2.2 | —（思考折叠补丁已移除） | `/out/renderer/assets/main-DApoQvPT.js`（官方 2493582 → 2564324 B，含时间 + 实时速度 + 文件定位 + 工作中展开/收起）；preload 832 → 887 B；main 55622 → 56795 B | 235090929 → 235162899 |
+| 2.2.5 | —（思考折叠补丁已移除） | `/out/renderer/assets/main-DIUVso-X.js`（官方 2505594 → 2629158 B）；preload 832 → 887 B；main 56686 → 57859 B | 235847074 → 235971866 |
+| 2.2.6 | —（思考折叠补丁已移除） | `/out/renderer/assets/main-PFC26dD0.js`（官方 2979297 → 3103316 B）；preload 832 → 887 B；main 61544 → 62717 B | 240826800 → 240952047 |
 
 ---
 
