@@ -85,7 +85,7 @@
       // 200 是服务端上限（250 起返回 400），实测 120 条的会话能全量拿到
       fetch(b + '/api/session/' + sid + '/message?limit=200').then(function (r) { return r.json(); }).then(function (j) {
         var a = Array.isArray(j) ? j : ((j && (j.data || j.messages)) || []);
-        var turns = 0, steps = 0, oTok = 0, decMs = 0, llmMs = 0, lastCtx = 0, firstAt = 0, lastAt = 0;
+        var turns = 0, steps = 0, oTok = 0, decMs = 0, llmMs = 0, lastCtx = 0, firstAt = 0, lastAt = 0, genSteps = 0;
         var txtCh = 0, toolCh = 0, lastTurn = null;
         // 会话级 token/字符 比（只收 0.25~1.2 的干净样本）：实时估算要用它，
         // 单轮的比会被 tool call 参数污染（实测同会话 0.27~3.17，差 12 倍 → 实时值乱跳）
@@ -148,7 +148,7 @@
               var stepMs = genMs || wallMs;
               var stepTok = tk ? (tk.output || 0) + (tk.reasoning || 0) : 0;
               // 会话平均只累计「有纯生成窗口」的轮次，分子分母同口径（含等待的轮次会把平均拉低）
-              if (genMs) { decMs += genMs; llmMs += genMs; oTok += stepTok; }
+              if (genMs) { decMs += genMs; llmMs += genMs; oTok += stepTok; genSteps++; }
               if (stepMs >= 300 && stepTok > 0) {
                 var tps = stepTok * 1000 / stepMs;
                 if (ch >= 200) {
@@ -174,6 +174,7 @@
         ST.oTok = oTok;
         ST.decMs = decMs;
         ST.llmMs = llmMs;
+        ST.genSteps = genSteps;
         ST.ctx = lastCtx;
         ST.msgCh = txtCh;
         ST.toolCh = toolCh;
@@ -233,7 +234,11 @@
       if (MIDC.k === k) return MIDC.v;
       var last = '', it = M.values(), x;
       while (!(x = it.next()).done) { var v = x.value; if (v && v.m) last = v.m; }
-      MIDC.k = k; MIDC.v = last || sm;
+      // 会话级 model 优先：/api/session 的 model 是「当前选择」，消息上的 model 可能早就被换掉了
+      // （实测：历史消息 model=deepseek-v4-flash-free，早不在 /api/model 列表里 → 查不到上限 → 上下文百分比整块隐藏）
+      var pick = sm;
+      if (!pick || (limStore()[pick] === 0 && last && limOf(last) > 0)) pick = last || sm;
+      MIDC.k = k; MIDC.v = pick || last;
       return MIDC.v;
     };
 
@@ -247,14 +252,19 @@
       T[mid] = now;
       fetch(b + '/api/model').then(function (r) { return r.json(); }).then(function (j) {
         var a = (j && (j.data || j)) || [];
+        var tail = String(mid).split(':').pop(), pick = null;
         for (var i = 0; i < a.length; i++) {
-          if (a[i] && a[i].id === mid && a[i].limit && a[i].limit.context) {
-            g[mid] = a[i].limit.context;
-            globalThis.__ocCtxLimit$ = a[i].limit.context;  // 兼容旧值 / 人工排查
-            delete T[mid];
-            try { paintStats(); } catch (e) { }
-            break;
+          if (a[i] && a[i].limit && a[i].limit.context) {
+            if (a[i].id === mid) { pick = a[i]; break; }
+            // 兜底：id 前缀不同但尾段相同（js/cn:hy4free 之类），别因为前缀白查一次
+            if (!pick && String(a[i].id).split(':').pop() === tail) pick = a[i];
           }
+        }
+        if (pick) {
+          g[mid] = pick.limit.context;
+          globalThis.__ocCtxLimit$ = pick.limit.context;  // 兼容旧值 / 人工排查
+          delete T[mid];
+          try { paintStats(); } catch (e) { }
         }
       }).catch(function () { });
     };
@@ -310,7 +320,7 @@
       var tk = rec.k, total = 0, ca;
       if (tk) {
         ca = tk.cache || {};
-        total = (tk.input || 0) + (tk.output || 0) + (ca.read || 0) + (ca.write || 0);
+        total = (tk.input || 0) + (tk.output || 0) + (tk.reasoning || 0) + (ca.read || 0) + (ca.write || 0);
       }
       var useEl = line.querySelector('[data-oc-usage]');
       var timeEl = line.querySelector('[data-oc-done-time]');
@@ -379,7 +389,7 @@
         var total = 0;
         if (tk) {
           var ca = tk.cache || {};
-          total = (tk.input || 0) + (tk.output || 0) + (ca.read || 0) + (ca.write || 0);
+          total = (tk.input || 0) + (tk.output || 0) + (tk.reasoning || 0) + (ca.read || 0) + (ca.write || 0);
         }
 
         // 用量 pill：只有拿到 tokens 才显示
@@ -512,7 +522,7 @@
 
       var sess = ST.sess || {};
       var ca = sess.cache || {};
-      var total = (sess.input || 0) + (sess.output || 0) + (ca.read || 0) + (ca.write || 0);
+      var total = (sess.input || 0) + (sess.output || 0) + (sess.reasoning || 0) + (ca.read || 0) + (ca.write || 0);
       var den = (sess.input || 0) + (ca.read || 0) + (ca.write || 0);
       var hit = den > 0 ? Math.round(((ca.read || 0) / den) * 100) : null;
       var usage = el.querySelector('[data-oc-stat="usage"]');
@@ -710,7 +720,10 @@
 
     // ---------- 弹层（本轮用量 / 会话统计 / Token 用量 / 上下文） ----------
     var panel = null;
+    var panelSpeedTimer = 0;
+    var stopPanelSpeed = function () { if (panelSpeedTimer) { clearInterval(panelSpeedTimer); panelSpeedTimer = 0; } };
     var closePanel = function () {
+      stopPanelSpeed();
       if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
       panel = null;
     };
@@ -740,13 +753,30 @@
       if (top < 8) top = r.bottom + 8;
       panel.style.left = left + 'px';
       panel.style.top = top + 'px';
+      // 流式输出时统计行一直在变；面板是静态 HTML，不跟着刷就会出现「点击那一刻的数 vs 现在的数」两套
+      stopPanelSpeed();
+      panelSpeedTimer = setInterval(function () {
+        if (!panel || !statsEl) return;
+        var box = panel.querySelector('[data-oc-panel-speed]');
+        var tip = panel.querySelector('[data-oc-panel-speed-tip]');
+        var s2 = statsEl.querySelector('[data-oc-live-tps]');
+        var w2 = statsEl.querySelector('[data-oc-tps-wrap]');
+        if (box) {
+          var v2 = s2 && s2.textContent ? s2.textContent + ' tok/s' : '—';
+          if (box.textContent !== v2) box.textContent = v2;
+        }
+        if (tip) {
+          var t2 = w2 ? (w2.getAttribute('title') || '') : '';
+          if (tip.textContent !== t2) tip.textContent = t2;
+        }
+      }, 600);
     };
 
     var usageRows = function (tk) {
       var ca = tk.cache || {};
-      var total = (tk.input || 0) + (tk.output || 0) + (ca.read || 0) + (ca.write || 0);
+      var total = (tk.input || 0) + (tk.output || 0) + (tk.reasoning || 0) + (ca.read || 0) + (ca.write || 0);
       var den = (tk.input || 0) + (ca.read || 0) + (ca.write || 0);
-      var hit = den > 0 ? Math.round(((ca.read || 0) / den) * 1000) / 10 : null;
+      var hit = den > 0 ? Math.round(((ca.read || 0) / den) * 100) : null;
       return {
         total: total,
         hit: hit,
@@ -755,7 +785,7 @@
           rowHtml('缓存读取', String(ca.read || 0) + ' tok') +
           (ca.write ? rowHtml('缓存写入', String(ca.write) + ' tok') : '') +
           rowHtml('输出', String(tk.output || 0) + ' tok') +
-          (tk.reasoning ? rowHtml('其中推理', String(tk.reasoning) + ' tok') : '')
+          (tk.reasoning ? rowHtml('推理（已计入合计）', String(tk.reasoning) + ' tok') : '')
       };
     };
 
@@ -780,15 +810,23 @@
         if (panel) { closePanel(); return; }
         var kind = st.getAttribute('data-oc-stat');
         if (kind === 'rounds') {
-          var tps = avgTps();
           var llmMs = ST.llmMs || ST.decMs;
-          var stepMs = ST.steps > 0 ? Math.round(llmMs / ST.steps) : 0;
+          // 单步平均必须和「模型用时」同分母：llmMs 只累计有纯生成窗口的轮，除全部步数会偏小
+          var stepMs = ST.genSteps > 0 ? Math.round(llmMs / ST.genSteps) : 0;
+          // 整段墙钟减去纯生成，得到的是「工具执行 + 等待首个 token + 空闲」，不能叫「工具调用用时」
           var toolMs = ST.spanMs > llmMs ? ST.spanMs - llmMs : 0;
+          // 面板必须显示「统计行上那个数」：原来这里另算 avgTps()，和第一块的「本轮实测」对不上（老板反馈「点了数据不一致」）
+          var spEl = statsEl ? statsEl.querySelector('[data-oc-live-tps]') : null;
+          var spWrap = statsEl ? statsEl.querySelector('[data-oc-tps-wrap]') : null;
+          var spTxt = spEl && spEl.textContent ? spEl.textContent : '';
+          var spTip = spWrap ? (spWrap.getAttribute('title') || '') : '';
           openPanel(st, '会话统计',
+            rowHtml('轮数 / 步数', (ST.turns || 0) + ' 轮 / ' + (ST.steps || 0) + ' 步') +
+            '<div style="display:flex;justify-content:space-between;gap:24px"><span style="opacity:.65">输出速度（TPS）</span><span data-oc-panel-speed style="font-variant-numeric:tabular-nums">' + (spTxt ? spTxt + ' tok/s' : '—') + '</span></div>' +
+            (spTip ? '<div data-oc-panel-speed-tip style="margin:1px 0 5px;opacity:.55;font-size:11px;line-height:1.5">' + spTip + '</div>' : '') +
             rowHtml('模型用时', fmtDur(llmMs)) +
-            rowHtml('工具调用用时', fmtDur(toolMs)) +
-            rowHtml('单步平均耗时', stepMs ? (Math.round(stepMs / 100) / 10) + '秒' : '—') +
-            rowHtml('输出速度（TPS）', tps ? tps + ' tok/s' : '—'));
+            rowHtml('非生成时间（含等待/空闲）', fmtDur(toolMs)) +
+            rowHtml('单步平均生成耗时', stepMs ? (Math.round(stepMs / 100) / 10) + '秒' : '—'));
         } else if (kind === 'usage') {
           var sess = ST.sess || {};
           var su = usageRows(sess);
@@ -803,7 +841,7 @@
           var tch = ST.toolCh || 0, mch = ST.msgCh || 0, sum = tch + mch;
           var toolTok = sum > 0 ? Math.round((ctx * tch) / sum) : 0;
           var msgTok = ctx - toolTok;
-          var pct = lim > 0 ? Math.min(100, Math.round((ctx / lim) * 1000) / 10) : 0;
+          var pct = lim > 0 ? Math.min(100, Math.round((ctx / lim) * 100)) : 0;
           var bar = '<div style="height:6px;border-radius:3px;background:rgba(128,128,128,.25);margin:6px 0 8px;overflow:hidden"><div style="height:100%;width:' + pct + '%;background:#3b82f6;border-radius:3px"></div></div>';
           openPanel(st, '',
             rowHtml('对话消息', '~' + fmtTok(msgTok) + ' tok') +
