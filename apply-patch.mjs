@@ -31,7 +31,7 @@ const OUT = (() => { const i = process.argv.indexOf('--out'); return i >= 0 ? pr
 const DEBUG_PORT = pickPort();
 
 // --skip=key1,key2：跳过官方已经实现/不再需要的功能。每个 key 对应一组注入模块 + 锚点规则。
-const FEATURE_KEYS = ['home-delete', 'time-stats', 'file-reveal', 'work-fold', 'reason-dbl', 'reason-fold', 'feature-panel', 'settings-page', 'pane-fold', 'pane-tabs', 'session-pin', 'click-fix', 'browser-pane'];
+const FEATURE_KEYS = ['home-delete', 'time-stats', 'file-reveal', 'work-fold', 'reason-dbl', 'reason-fold', 'feature-panel', 'settings-page', 'pane-fold', 'pane-tabs', 'session-pin', 'debug-port'];
 const SKIP = new Set();
 for (const a of process.argv) {
   if (!a.startsWith('--skip=')) continue;
@@ -234,11 +234,12 @@ const T_PANEFOLD_JS = fs.readFileSync(path.join(HERE, 'inject', 'pane-fold.js'),
 // 第十三组：审查栏每次展开都会多一个 New tab，事后把多余的空白标签收掉（源码在 inject/pane-tabs.js）
 const T_PANETABS_JS = fs.readFileSync(path.join(HERE, 'inject', 'pane-tabs.js'), 'utf8').trim();
 
-// 第八组：首页会话列表右键「置顶」（源码在 inject/session-pin.js）
+// 第十四组：首页会话列表「置顶」（2.4.4 官方只在「收件箱」布局给了置顶，侧边/顶部标签页布局没有）
+// 源码在 inject/session-pin.js：行内插图钉按钮 + CSS order 排序，不碰上游组件树。
 const T_PIN_JS = fs.readFileSync(path.join(HERE, 'inject', 'session-pin.js'), 'utf8').trim();
 
-// 第九组：兜底修 2.2.2 的「点击丢失」（pointerdown 重建节点 → 不合成 click）源码在 inject/click-fix.js
-const T_CLICKFIX_JS = fs.readFileSync(path.join(HERE, 'inject', 'click-fix.js'), 'utf8').trim();
+// 第九组（已移除）：2.2.2 的「点击丢失」兜底在 2.4.4 不再需要 —— 实测审查栏关闭按钮、顶部菜单项
+// 都能收到原生 click（pointerdown → pointerup → click 同一 target），官方已修。
 
 // 第十二组：思考 / 执行组默认折叠（源码在 inject/reason-fold.js）
 const T_REASONFOLD_JS = fs.readFileSync(path.join(HERE, 'inject', 'reason-fold.js'), 'utf8').trim();
@@ -278,7 +279,6 @@ function buildD1Repl(anchor) {
   if (!skip('pane-fold')) avail.push('pane-fold');
   if (!skip('pane-tabs')) avail.push('pane-tabs');
   if (!skip('session-pin')) avail.push('session-pin');
-  if (!skip('click-fix')) avail.push('click-fix');
   avail.push('width');
   if (!skip('feature-panel')) stmts.push(T_FEAT_JS);
   if (!skip('settings-page')) stmts.push(T_SETTINGS_JS);
@@ -292,7 +292,6 @@ function buildD1Repl(anchor) {
   if (!skip('pane-fold')) stmts.push(T_PANEFOLD_JS);
   if (!skip('pane-tabs')) stmts.push(T_PANETABS_JS);
   if (!skip('session-pin')) stmts.push(T_PIN_JS);
-  if (!skip('click-fix')) stmts.push(T_CLICKFIX_JS);
   // 声明体原样保留（两种形状都适用），只把行按钮开关从 !1 改成 !0
   let head = anchor.replace(',' + a + '=!1,', ',' + a + '=' + (skip('home-delete') ? '!1' : '!0') + ',');
   if (!skip('home-delete')) head = head.replace(/;$/, ',' + D_TRASH_ICON + ';');
@@ -350,26 +349,16 @@ const MAIN_REVEAL_JS = ';import("electron").then(function(m){try{m.ipcMain.handl
 // 注意：2.2.2 里有两套会话菜单 ——
 //   a) 会话内标题旁的 Dropdown（U$.Item，有 重命名/导出/删除/…，props 里有 e.server/e.record.session）
 //   b) 首页会话列表的 ContextMenu（U$.Context.Content 里的 U$.Item，只有 归档/删除，props 里**没有** session）
-// 老板截图和日常用的是 b。b 的 props 只有 {archived,onArchive,onUnarchive,onDelete}，拿不到 session.id，
-// 所以置顶项靠 session-pin.js 里 contextmenu 捕获的「当前右键行的标题」来定位会话。
+// 老板截图和日常用的是 b。
 // 菜单组件命名空间每版都会被重新压缩：2.2.2 是 U$、2.2.3 是 W$，所以锚点统一在运行时按 NS 拼。
 // 2.2.6：挂载函数也从 M 变成 I（`I(d$.Item,…)`），所以连挂载名一起按形状探测；文案渲染函数同理（Zt→Gt）。
 const CTX_NS_RE = /([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\.Item,\{get onSelect\(\)\{return e\.onArchive\},get children\(\)\{return t\.t\(`common\.archive`\)\}\}/;
 const CTX_TXT_RE = /onSelect:\(\)=>e\.onDeleteSession\(e\.server,e\.record\.session\),get children\(\)\{return\[([A-Za-z0-9_$]+)\(/;
 function ctxAnchors(NS, M, T) {
   const d8 = M + '(' + NS + '.Item,{onSelect:()=>e.onDeleteSession(e.server,e.record.session),get children(){return[' + T + '(()=>e.language.t(`common.delete`)),`…`]}})';
-  const ctx = M + '(' + NS + '.Item,{get onSelect(){return e.onArchive},get children(){return t.t(`common.archive`)}})';
-  const item = M + '(' + NS + '.Item,{get onSelect(){return globalThis.__ocPinToggle$&&globalThis.__ocPinToggle$()},get children(){return globalThis.__ocPinLabel$?globalThis.__ocPinLabel$():`置顶`}}),';
-  // Side tabs / Top tabs 的标签右键菜单（另一套 ContextMenu，在标题栏/tab 组件里）。
-  // 2.2.6：`onSelect:()=>r(`rename`,!0)` 变成 `onSelect:()=>se(`menu`)`，改成只匹配「disabled 判据 + 文案」这一段。
-  const tabPin = M + '(' + NS + '.Item,{get disabled(){return!e.session},get onSelect(){return()=>{try{globalThis.__ocPinToggle$&&globalThis.__ocPinToggle$(null,e.session)}catch(_e){}}},get children(){return globalThis.__ocPinLabel$?globalThis.__ocPinLabel$(e.session):`置顶`}}),';
   return {
     d8,
     d8repl: d8 + ',' + M + '(' + NS + '.Item,{onSelect:()=>globalThis.__ocMultiEnter$(e.server,e.record.session),get children(){return[' + T + '(()=>"多选删除"),`…`]}})',
-    p1find: 'get fallback(){return ' + ctx + '}',
-    p1repl: 'get fallback(){return[' + item + ctx + ']}',
-    p2find: new RegExp('([A-Za-z0-9_$]+)\\(([A-Za-z0-9_$]+)\\.Item,\\{get disabled\\(\\)\\{return!e\\.session\\},onSelect:\\(\\)=>[^,]{1,40},get children\\(\\)\\{return t\\.t\\(`common\\.rename`\\)\\}\\}\\)'),
-    p2repl: (m) => tabPin + m[0],
   };
 }
 // 坑：这一项在 `get fallback(){return <单个表达式>}` 里，直接拼两段会被逗号运算符吃掉前一段，
@@ -393,8 +382,6 @@ function buildDRules(A) {
     /showDelete:\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>([A-Za-z0-9_$]+)\.show\(\(\)=>([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),\{server:([A-Za-z0-9_$]+),session:([A-Za-z0-9_$]+)\}\)\)/,
     (m) => 'showDelete:(' + m[1] + ',' + m[2] + ')=>{' + m[3] + '.show(()=>' + m[4] + '(' + m[5] + ',{server:' + m[6] + ',session:' + m[7] + '}));'
       + 'globalThis.__ocSkipConfirm&&(globalThis.__ocSkipConfirm=!1,globalThis.__ocAutoConfirm$&&globalThis.__ocAutoConfirm$())}'],
-  ['session-pin', 'P1 首页会话右键菜单加「置顶 / 取消置顶」', A.p1find, A.p1repl],
-  ['session-pin', 'P2 标签右键菜单（Side tabs/Top tabs）加「置顶 / 取消置顶」', A.p2find, A.p2repl],
   ['home-delete', 'D8 会话右键菜单加「多选删除」入口', A.d8, A.d8repl],
   ];
 }
@@ -557,9 +544,7 @@ for (const [key, label, find, repl] of buildDRules(ctxAnchors(ctxNs, ctxM, ctxTx
   need('file-reveal', txt.includes('__ocFileBoot$'), '补丁自检失败：文件定位模块没注入');
   need('pane-fold', txt.includes('__ocPaneFoldBoot$'), '补丁自检失败：最后一个标签页关掉自动折叠模块没注入');
   need('pane-tabs', txt.includes('__ocPaneTabsBoot$'), '补丁自检失败：审查栏空白标签去重模块没注入');
-  need('session-pin', txt.includes('__ocPinBoot$'), '补丁自检失败：会话置顶模块没注入');
-  need('session-pin', txt.includes('__ocPinToggle$'), '补丁自检失败：会话置顶的菜单回调没接上');
-  need('click-fix', txt.includes('__ocClickFixBoot$'), '补丁自检失败：点击兜底模块没注入');
+  need('session-pin', txt.includes('__ocPinBoot$'), '补丁自检失败：首页会话置顶模块没注入');
   need('settings-page', txt.includes('__ocSettingsPageBoot$'), '补丁自检失败：设置页开关没注入');
   need('settings-page', txt.includes('data-oc-settings-tab'), '补丁自检失败：设置页导航项没注入');
   need('reason-fold', txt.includes('__ocReasonFoldBoot$'), '补丁自检失败：思考默认折叠模块没注入');
@@ -584,47 +569,41 @@ if (!skip('file-reveal')) {
 
 // ---- 补丁 4：主进程注册 oc:reveal-path（追加到 main chunk 末尾，不依赖压缩变量名） ----
 const MAIN_PATH = '/out/main/index.js';
-if (!skip('file-reveal')) {
-  let mainBuf = Buffer.from(readEntry(srcParsed, MAIN_PATH));
+let mainBuf = Buffer.from(readEntry(srcParsed, MAIN_PATH));
+{
   const mainTxt = mainBuf.toString('utf8');
   if (!mainTxt.includes('ipcMain')) throw new Error('主进程 chunk 里没找到 ipcMain，锚点结构可能变了');
-  mainBuf = Buffer.from(mainTxt + MAIN_REVEAL_JS, 'utf8');
-  console.log('  F2 主进程 oc:reveal-path: OK');
-  jobs.push({ path: MAIN_PATH, content: mainBuf, label: '主进程文件定位' });
-} else {
-  console.log('  F2 主进程 oc:reveal-path: 跳过（--skip=file-reveal）');
+  if (!skip('file-reveal')) {
+    mainBuf = Buffer.from(mainTxt + MAIN_REVEAL_JS, 'utf8');
+    console.log('  F2 主进程 oc:reveal-path: OK');
+  } else {
+    console.log('  F2 主进程 oc:reveal-path: 跳过（--skip=file-reveal）');
+  }
+  // ---- 补丁 4b：2.4.1 起正式版把远程调试口强制关死 ----
+  // 原逻辑：`function me(e,t,n,r){return k(e)?{port:he(e,t)??n,pipe:r}:{port:void 0,pipe:!1}}`
+  // k(e) 是「开发/内部渠道」判定，packaged + stable 时为 false → 直接返回 {port:undefined}，
+  // 随即下面那个 for 循环把命令行里的 remote-debugging-port/pipe/address 全部 removeSwitch 掉，
+  // 于是无论怎么带 --remote-debugging-port 端口都不开（verify.mjs 连不上 9222-9400 的根因）。
+  // 改成「只有环境变量和命令行都没给时才禁用」，显式传端口就照常开。
+  if (!skip('debug-port')) {
+    const DBG_RE = /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{return ([A-Za-z0-9_$]+)\(\2\)\?\{port:([A-Za-z0-9_$]+)\(\2,\3\)\?\?\4,pipe:\5\}:\{port:void 0,pipe:!1\}\}/;
+    mainBuf = replaceOnce(mainBuf, DBG_RE, (m) => {
+      const fn = m[1], a = m[2], t = m[3], n = m[4], r = m[5], he = m[7];
+      return 'function ' + fn + '(' + a + ',' + t + ',' + n + ',' + r + '){return '
+        + n + '===void 0&&' + t + '===void 0?{port:void 0,pipe:!1}:{port:' + he + '(' + a + ',' + t + ')??' + n + ',pipe:' + r + '}}';
+    }, 'F3 恢复远程调试口');
+    if (!mainBuf.toString('utf8').includes('?{port:void 0,pipe:!1}:{port:')) throw new Error('补丁自检失败：main 进程没接上调试口');
+  } else {
+    console.log('  F3 恢复远程调试口: 跳过（--skip=debug-port）');
+  }
+  jobs.push({ path: MAIN_PATH, content: mainBuf, label: '主进程（文件定位 + 调试口）' });
 }
 
-// ---- 补丁 5：修 2.2.2 官方 pane chunk 的重复顶层声明（browser 工具全部不注册的根因） ----
-// /out/main/pane-*.js 顶层同时有 `const n=e.createRequire(import.meta.url);`（死变量，之后从未被引用）
-// 和 `var n=ct(typeof t===...)`（真正在用的那个）→ 同一个 ESM 里 const n 与 var n 撞名，
-// `node --check` 报 SyntaxError: Identifier 'n' has already been declared。
-// main 进程懒加载 pane 时 import() 必然 reject → 报 browser.pane.unavailable → 45 个 browser.* 工具
-// 从未注册（UI 没有 Browser 入口，agent 也调不到）。官方 2.2.2 产物本身就是这样，
-// 与本仓库的 UI 补丁无关（该文件 MD5 与 resources\app.asar.bak-<版本> 内同名文件完全一致）。
-if (!skip('browser-pane')) {
-  let panePath = null;
-  walkFiles(srcParsed.header, (np) => { if (/^\/out\/main\/pane-[^/]+\.js$/.test(np)) panePath = np; });
-  if (!panePath) {
-    console.log('  P2 browser pane 修复: 没找到 /out/main/pane-*.js，跳过');
-  } else {
-    const paneTxt = readEntry(srcParsed, panePath).toString('utf8');
-    const DEAD_DECL = 'const n=e.createRequire(import.meta.url);';
-    const LIVE_DECL = 'var n=ct(';
-    if (!paneTxt.includes(DEAD_DECL)) {
-      console.log('  P2 browser pane 修复: 死声明不在（上游可能已修），跳过');
-    } else if (!paneTxt.includes(LIVE_DECL)) {
-      console.log('  P2 browser pane 修复: 锚点结构和预期不符（没有 var n=ct( ），跳过（需人工看 bundle）');
-    } else {
-      const fixed = paneTxt.split(DEAD_DECL).join('');
-      if (fixed.includes(DEAD_DECL)) throw new Error('P2 browser pane 修复: 替换后仍有死声明残留');
-      jobs.push({ path: panePath, content: Buffer.from(fixed, 'utf8'), label: 'browser pane 重复声明修复' });
-      console.log('  P2 browser pane 修复: OK ' + panePath + ' (' + paneTxt.length + ' → ' + fixed.length + ' 字节)');
-    }
-  }
-} else {
-  console.log('  P2 browser pane 修复: 跳过（--skip=browser-pane）');
-}
+// ---- 补丁 5（已移除）：2.2.2 官方 pane chunk 的重复顶层声明 ----
+// 2.2.2 里 /out/main/pane-*.js 顶层同时有 `const n=e.createRequire(import.meta.url);`（死变量）和
+// `var n=ct(...)`，同一 ESM 里 const/var 撞名 → SyntaxError → 45 个 browser.* 工具从未注册。
+// 2.4.4 官方已修掉这个死声明（2.4.4 打包时这里打印「死声明不在（上游可能已修），跳过」），
+// 补丁本身已删除；若将来旧版本仍撞到，用 `--skip` 无法回退，需要从 git 历史里取回这一段的实现。
 
 // ---- 重建 asar ----
 // 两个目标必须串行：每替换一个文件都会平移它之后所有文件的 offset，第二次要在上一次的结果上继续。

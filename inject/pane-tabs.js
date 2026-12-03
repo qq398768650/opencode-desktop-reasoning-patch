@@ -16,7 +16,9 @@
   var LIST = '[role=tablist]';
   var TAB = '[role=tab]';
   var CLOSE = '[aria-label="关闭标签页"]';
-  var BLANK = 'New tab';
+  // 2.4.4 起界面会本地化，空白标签在中文里叫「新建标签页」，英文是 New tab。
+  // 用白名单而不是只认一个字符串，换语言也不至于整组失效。
+  var BLANKS = ['New tab', '新建标签页', '新标签页', '新建分頁', '新しいタブ', 'Neuer Tab'];
 
   function groups() {
     var p = document.querySelector(PANEL);
@@ -36,7 +38,9 @@
   function blanks() {
     return groups().filter(function (g) {
       var t = g.querySelector(TAB);
-      return t && (t.textContent || '').trim() === BLANK;
+      if (!t) return false;
+      var s = (t.textContent || '').trim();
+      return BLANKS.indexOf(s) >= 0 || s === '';
     });
   }
 

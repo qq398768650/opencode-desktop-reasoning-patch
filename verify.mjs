@@ -137,10 +137,6 @@ if (process.argv.includes('--static')) {
     ['功能开关条 · 开关 key 前缀 oc-feat:', anyChunk('oc-feat:') || anyChunk("'oc-feat:'")],
     ['双击思考 · 开关 key reason-dbl', anyChunk("'reason-dbl'")],
     ['双击思考 · html 标记 data-oc-reason-dbl', anyChunk('data-oc-reason-dbl')],
-    ['会话置顶 · 启动标记 __ocPinBoot$', anyChunk('__ocPinBoot$')],
-    ['会话置顶 · 菜单回调 __ocPinToggle$', anyChunk('__ocPinToggle$')],
-    ['会话置顶 · html 标记 data-oc-session-pin', anyChunk('data-oc-session-pin')],
-    ['会话置顶 · 覆盖侧栏标签 titlebar-tab-item', anyChunk('titlebar-tab-item') && anyChunk('[data-slot="titlebar-tab-item"]')],
     ['速度按会话隔离 · LIVE_BY 按 sid 分桶', anyChunk('LIVE_BY')],
     ['速度口径 · 每轮实测平均 ST.lastTurn', anyChunk('ST.lastTurn')],
     ['速度口径 · 本轮累计字符 dL.ch', anyChunk('dL.ch')],
@@ -155,6 +151,7 @@ if (process.argv.includes('--static')) {
     ['正文宽度 · 跟随审查面板（ResizeObserver + rAF）', anyChunk('__ocRwRo$') && anyChunk('rwTrackUntil')],
     ['文件定位 · preload 暴露 revealPath', (others['/out/preload/index.cjs'] || '').includes('oc:reveal-path')],
     ['文件定位 · 主进程 IPC oc:reveal-path', (others['/out/main/index.js'] || '').includes('oc:reveal-path')],
+    ['调试口 · 2.4.x 正式版放开远程调试', (others['/out/main/index.js'] || '').includes('?{port:void 0,pipe:!1}:{port:')],
   ];
   console.log('asar:', asarPath, '(' + buf.length + ' 字节)');
   for (const [label, ok] of checks) console.log((ok ? '✅ ' : '❌ ') + label);

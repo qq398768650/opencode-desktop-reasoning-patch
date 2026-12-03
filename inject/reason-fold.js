@@ -104,7 +104,7 @@
       if (!label || !isExecCard(label)) return;
       var k = keyOf(b);
       var now = Date.now();
-      if (now - (LAST[k] || 0) < 600) return;       // click-fix 会补发一次，去重
+      if (now - (LAST[k] || 0) < 600) return;       // 同一手势可能触发多次，600ms 内只记一次
       LAST[k] = now;
       // 点之前是展开的 → 老板要收起，别拦；点之前是折的 → 老板要展开，记住别再折
       if (b.getAttribute('aria-expanded') === 'true') delete KEEP[k];

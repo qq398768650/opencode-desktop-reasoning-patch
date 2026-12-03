@@ -38,6 +38,7 @@
 
     var ITEMS = [
       ['home-delete', '删除按钮'],
+      ['session-pin', '置顶'],
       ['time', '时间用量'],
       ['reveal', '文件定位'],
       ['workfold', '工作中展开'],
@@ -45,8 +46,6 @@
       ['reason-fold', '执行卡收起'],
       ['pane-fold', '空页折叠'],
       ['pane-tabs', '空标签去重'],
-      ['session-pin', '会话置顶'],
-      ['click-fix', '点击修复'],
       ['width', '正文宽度'],
       ['bar', '顶部快捷条']
     ];
